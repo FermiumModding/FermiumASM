@@ -5,6 +5,7 @@
   "minVersion": "0.8",
   "compatibilityLevel": "JAVA_8",
   "mixins": [
-    "mc129057.InventoryPlayerMixin"
+    "mc129057.InventoryPlayerMixin",
+    "mc129057.ServerRecipeBookHelperMixin"
   ]
 }
