@@ -242,7 +242,8 @@ public class NormalLoadingPlugin implements IFMLLoadingPlugin {
             "mixins.capability_astralsorcery.json",
             "mixins.modfixes_b3m.json",
             "mixins.modfixes_railcraft.json",
-            "mixins.modfixes_disable_broken_particles.json"
+            "mixins.modfixes_disable_broken_particles.json",
+            "mixins.modfixes_crafttweaker.json"
     );
 
     public static boolean shouldMixinConfigQueueLate(String mixinConfig) {
@@ -270,6 +271,11 @@ public class NormalLoadingPlugin implements IFMLLoadingPlugin {
                 return NormalConfig.instance.efficientHashing && Loader.isModLoaded("railcraft");
             case "mixins.modfixes_disable_broken_particles.json":
                 return NormalConfig.instance.disableBrokenParticles;
+            case "mixins.modfixes_crafttweaker.json":
+                boolean optimizeMap = NormalConfig.instance.optimizeNBTTagCompoundBackingMap;
+                int mapThreshold = NormalConfig.instance.optimizeNBTTagCompoundMapThreshold;
+                boolean canonicalizeString = NormalConfig.instance.nbtBackingMapStringCanonicalization;
+                return ((optimizeMap && mapThreshold > 0) || canonicalizeString) && NormalConfig.instance.optimizeCraftTweakerNBTConverter && Loader.isModLoaded("crafttweaker");
         }
 
         return false;
