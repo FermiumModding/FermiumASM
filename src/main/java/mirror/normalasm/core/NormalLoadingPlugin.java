@@ -48,7 +48,9 @@ public class NormalLoadingPlugin implements IFMLLoadingPlugin {
                 NormalLogger.instance.warn("Unable to replace CA Certs.", e);
             }
         }
-        if (NormalConfig.instance.removeForgeSecurityManager) {
+        if (NormalConfig.instance.removeForgeSecurityManager
+                && (SystemUtils.IS_JAVA_1_8 || Integer.parseInt(SystemUtils.JAVA_SPECIFICATION_VERSION) < 24)
+                && System.getSecurityManager() != null) {
             UnsafeNormal.removeFMLSecurityManager();
         }
         if (NormalConfig.instance.crashReportImprovements || NormalConfig.instance.rewriteLoggingWithDeobfuscatedNames) {
