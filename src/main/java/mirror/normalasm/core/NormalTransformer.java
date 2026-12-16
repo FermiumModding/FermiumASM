@@ -8,6 +8,7 @@ import net.minecraft.launchwrapper.IClassTransformer;
 import net.minecraft.launchwrapper.Launch;
 import org.apache.commons.lang3.ArrayUtils;
 import org.objectweb.asm.*;
+import org.objectweb.asm.commons.LocalVariablesSorter;
 import org.objectweb.asm.tree.*;
 import mirror.normalasm.NormalReflector;
 import mirror.normalasm.api.NormalStringPool;
@@ -125,7 +126,7 @@ public class NormalTransformer implements IClassTransformer {
             addTransformation("hellfirepvp.astralsorcery.common.enchantment.amulet.PlayerAmuletHandler", bytes -> stripSubscribeEventAnnotation(bytes, "attachAmuletItemCapability"));
         }
         if (NormalConfig.instance.labelCanonicalization) {
-            addTransformation("mezz.jei.suffixtree.Edge", this::deduplicateEdgeLabels);
+            addTransformation("mezz.jei.suffixtree.GeneralizedSuffixTree", this::deduplicateEdgeLabels);
         }
         if (NormalConfig.instance.bwmBlastingOilOptimization) {
             addTransformation("betterwithmods.event.BlastingOilEvent", bytes -> stripSubscribeEventAnnotation(bytes, "onPlayerTakeDamage", "onHitGround"));
@@ -694,28 +695,46 @@ public class NormalTransformer implements IClassTransformer {
     }
 
     private byte[] deduplicateEdgeLabels(byte[] bytes) {
-        ClassReader reader = new ClassReader(bytes);
         ClassNode node = new ClassNode();
-        reader.accept(node, 0);
+        new ClassReader(bytes).accept(node, ClassReader.EXPAND_FRAMES);
+        String edge = "mezz/jei/suffixtree/Edge";
+        Type set = Type.getType(ObjectOpenHashSet.class);
 
-        for (MethodNode method : node.methods) {
-            if (method.name.equals("<init>") || method.name.equals("setLabel")) {
-                ListIterator<AbstractInsnNode> iter = method.instructions.iterator();
-                while (iter.hasNext()) {
-                    AbstractInsnNode instruction = iter.next();
-                    if (instruction.getOpcode() == PUTFIELD && ((FieldInsnNode) instruction).name.equals("label")) {
-                        iter.previous();
-                        iter.add(new MethodInsnNode(INVOKESTATIC, "mirror/normalasm/api/NormalStringPool", "canonicalize", "(Ljava/lang/String;)Ljava/lang/String;", false));
-                        // iter.add(new MethodInsnNode(INVOKEVIRTUAL, "java/lang/String", "intern", "()Ljava/lang/String;", false));
-                        iter.next();
-                    }
-                }
+        for (ListIterator<MethodNode> methods = node.methods.listIterator(); methods.hasNext();) {
+            MethodNode original = methods.next();
+            if (!original.name.equals("trimToSize") || !original.desc.equals("()V")) continue;
+            MethodNode method = new MethodNode(original.access, original.name, original.desc, original.signature, original.exceptions.toArray(new String[0]));
+            LocalVariablesSorter locals = new LocalVariablesSorter(original.access, original.desc, method);
+            int labels = locals.newLocal(set);
+            original.accept(locals);
+            for (AbstractInsnNode insn = method.instructions.getFirst(); insn != null; insn = insn.getNext()) {
+                if (insn.getOpcode() != INVOKEVIRTUAL) continue;
+                MethodInsnNode call = (MethodInsnNode) insn;
+                if (!call.owner.equals(edge) || !call.name.equals("getDest") || !call.desc.equals("()Lmezz/jei/suffixtree/Node;")) continue;
+
+                InsnList init = new InsnList();
+                init.add(new MethodInsnNode(INVOKESTATIC, "mirror/normalasm/core/NormalHooks", "createHashSet", "()" + set.getDescriptor(), false));
+                init.add(new VarInsnNode(ASTORE, labels));
+                method.instructions.insert(init);
+
+                InsnList share = new InsnList();
+                share.add(new InsnNode(DUP));
+                share.add(new InsnNode(DUP));
+                share.add(new MethodInsnNode(INVOKEVIRTUAL, edge, "getLabel", "()Ljava/lang/String;", false));
+                share.add(new VarInsnNode(ALOAD, labels));
+                share.add(new InsnNode(SWAP));
+                share.add(new MethodInsnNode(INVOKEVIRTUAL, set.getInternalName(), "addOrGet", "(Ljava/lang/Object;)Ljava/lang/Object;", false));
+                share.add(new TypeInsnNode(CHECKCAST, "java/lang/String"));
+                share.add(new MethodInsnNode(INVOKEVIRTUAL, edge, "setLabel", "(Ljava/lang/String;)V", false));
+                method.instructions.insertBefore(call, share);
+                methods.set(method);
+
+                ClassWriter writer = new ClassWriter(ClassWriter.COMPUTE_MAXS);
+                node.accept(writer);
+                return writer.toByteArray();
             }
         }
-
-        ClassWriter writer = new ClassWriter(0);
-        node.accept(writer);
-        return writer.toByteArray();
+        return bytes;
     }
 
     private byte[] deduplicateASMDataStrings(byte[] bytes) {
