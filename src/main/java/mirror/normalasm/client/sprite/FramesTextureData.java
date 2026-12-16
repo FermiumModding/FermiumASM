@@ -27,8 +27,9 @@ public class FramesTextureData extends ArrayList<int[][]> {
 
     private static final Class<?> FOAMFIX_SPRITE = NormalReflector.getNullableClass("pl.asie.foamfix.client.FastTextureAtlasSprite");
     private static final int INACTIVITY_THRESHOLD = 20;
+    private static final int LOADING = -1;
 
-    private static boolean canReload = true;
+    private static volatile boolean canReload = true;
 
     private static final Set<FramesTextureData> tickingSpritesSet = new ReferenceLinkedOpenHashSet<>();
 
@@ -102,7 +103,9 @@ public class FramesTextureData extends ArrayList<int[][]> {
     }
 
     private void markActive() {
-        this.ticksInactive = 0;
+        if (this.ticksInactive != LOADING) {
+            this.ticksInactive = 0;
+        }
         synchronized (tickingSpritesSet) {
             tickingSpritesSet.add(this);
         }
@@ -111,7 +114,7 @@ public class FramesTextureData extends ArrayList<int[][]> {
     @Override
     public int[][] get(int index) {
         synchronized (this) {
-            if (canReload && super.isEmpty()) {
+            if (canReload && this.ticksInactive != LOADING && super.isEmpty()) {
                 load();
             }
             markActive();
@@ -122,7 +125,7 @@ public class FramesTextureData extends ArrayList<int[][]> {
     @Override
     public int size() {
         synchronized (this) {
-            if (canReload && super.isEmpty()) {
+            if (canReload && this.ticksInactive != LOADING && super.isEmpty()) {
                 load();
             }
             markActive();
@@ -133,7 +136,7 @@ public class FramesTextureData extends ArrayList<int[][]> {
     @Override
     public boolean isEmpty() {
         synchronized (this) {
-            if (canReload && super.isEmpty()) {
+            if (canReload && this.ticksInactive != LOADING && super.isEmpty()) {
                 load();
             }
             markActive();
@@ -150,9 +153,7 @@ public class FramesTextureData extends ArrayList<int[][]> {
     }
 
     private void load() {
-        // Prevent recursive loads
-        boolean oldReload = canReload;
-        canReload = false;
+        this.ticksInactive = LOADING;
         try {
             ResourceLocation location = getLocation();
             IResourceManager resourceManager = Minecraft.getMinecraft().getResourceManager();
@@ -175,7 +176,7 @@ public class FramesTextureData extends ArrayList<int[][]> {
                 }
             }
         } finally {
-            canReload = oldReload;
+            this.ticksInactive = 0;
         }
     }
 
