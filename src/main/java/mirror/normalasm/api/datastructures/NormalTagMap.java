@@ -1,5 +1,6 @@
 package mirror.normalasm.api.datastructures;
 
+import com.google.common.collect.Iterators;
 import it.unimi.dsi.fastutil.objects.Object2ObjectArrayMap;
 import it.unimi.dsi.fastutil.objects.Object2ObjectOpenHashMap;
 import mirror.normalasm.api.datastructures.canonical.AutoCanonizingArrayMap;
@@ -7,7 +8,9 @@ import mirror.normalasm.api.datastructures.canonical.AutoCanonizingHashMap;
 import mirror.normalasm.config.NormalConfig;
 
 import javax.annotation.Nonnull;
+import java.util.AbstractSet;
 import java.util.Collection;
+import java.util.Iterator;
 import java.util.Map;
 import java.util.Set;
 
@@ -57,9 +60,24 @@ public class NormalTagMap<K, V> implements Map<K, V> {
     @Override
     public V put(K key, V value) {
         if (this.size() == this.threshold) {
-            this.map = this.map instanceof AutoCanonizingArrayMap ? new AutoCanonizingHashMap<>(this.map) : new Object2ObjectOpenHashMap<>(this.map);
+            promoteIfNeeded(key);
         }
         return this.map.put(key, value);
+    }
+
+    private void promoteIfNeeded(K key) {
+        if (!(this.map instanceof Object2ObjectArrayMap) || this.map.containsKey(key)) {
+            return;
+        }
+        if (this.map instanceof AutoCanonizingArrayMap) {
+            this.map = new AutoCanonizingHashMap<>((AutoCanonizingArrayMap<K, V>) this.map);
+        } else {
+            Object2ObjectOpenHashMap<K, V> promoted = new Object2ObjectOpenHashMap<>(this.threshold + 1);
+            for (Map.Entry<K, V> entry : this.map.entrySet()) {
+                promoted.put(entry.getKey(), entry.getValue());
+            }
+            this.map = promoted;
+        }
     }
 
     @Override
@@ -90,7 +108,41 @@ public class NormalTagMap<K, V> implements Map<K, V> {
     @Nonnull
     @Override
     public Set<K> keySet() {
-        return this.map.keySet();
+        if (this.threshold == -1 && this.map instanceof Object2ObjectOpenHashMap) {
+            return this.map.keySet();
+        }
+        return new AbstractSet<K>() {
+            @Override
+            public int size() {
+                return map.size();
+            }
+
+            @Override
+            public boolean contains(Object key) {
+                return map.containsKey(key);
+            }
+
+            @Override
+            public boolean remove(Object key) {
+                int size = map.size();
+                map.remove(key);
+                return map.size() != size;
+            }
+
+            @Override
+            public void clear() {
+                NormalTagMap.this.clear();
+            }
+
+            @Override
+            public Iterator<K> iterator() {
+                if (map instanceof Object2ObjectArrayMap) {
+                    Object2ObjectArrayMap<K, V> array = (Object2ObjectArrayMap<K, V>) map;
+                    return Iterators.transform(array.object2ObjectEntrySet().fastIterator(), Entry::getKey);
+                }
+                return map.keySet().iterator();
+            }
+        };
     }
 
     @Nonnull
