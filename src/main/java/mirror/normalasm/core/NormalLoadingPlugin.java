@@ -240,6 +240,7 @@ public class NormalLoadingPlugin implements IFMLLoadingPlugin {
             "mixins.searchtree_mod.json",
             "mixins.modfixes_astralsorcery.json",
             "mixins.capability_astralsorcery.json",
+            "mixins.capability_aoa3.json",
             "mixins.modfixes_b3m.json",
             "mixins.modfixes_railcraft.json",
             "mixins.modfixes_disable_broken_particles.json",
@@ -265,6 +266,8 @@ public class NormalLoadingPlugin implements IFMLLoadingPlugin {
                 return NormalConfig.instance.optimizeAmuletRelatedFunctions && Loader.isModLoaded("astralsorcery");
             case "mixins.capability_astralsorcery.json":
                 return NormalConfig.instance.fixAmuletHolderCapability && Loader.isModLoaded("astralsorcery");
+            case "mixins.capability_aoa3.json":
+                return NormalConfig.instance.delayItemStackCapabilityInit && Loader.isModLoaded("aoa3");
             case "mixins.modfixes_b3m.json":
                 return NormalConfig.instance.resourceLocationCanonicalization && Loader.isModLoaded("B3M"); // Stupid
             case "mixins.modfixes_railcraft.json":
