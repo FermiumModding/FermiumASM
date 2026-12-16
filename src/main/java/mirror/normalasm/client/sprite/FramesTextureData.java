@@ -69,9 +69,13 @@ public class FramesTextureData extends ArrayList<int[][]> {
     @SubscribeEvent
     public static void onClientTick(TickEvent.ClientTickEvent event) {
         if (event.phase == TickEvent.Phase.END) {
-            List<FramesTextureData> toTick;
+            FramesTextureData[] toTick;
             synchronized (tickingSpritesSet) {
-                toTick = new ArrayList<>(tickingSpritesSet);
+                int size = tickingSpritesSet.size();
+                if (size == 0) {
+                    return;
+                }
+                toTick = tickingSpritesSet.toArray(new FramesTextureData[size]);
             }
             for (FramesTextureData data : toTick) {
                 data.tick();
