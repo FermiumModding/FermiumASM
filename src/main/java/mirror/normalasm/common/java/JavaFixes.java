@@ -1,7 +1,7 @@
 package mirror.normalasm.common.java;
 
 import com.google.common.base.Stopwatch;
-import mirror.normalasm.api.NormalStringPool;
+import it.unimi.dsi.fastutil.objects.ObjectOpenHashSet;
 import net.minecraft.launchwrapper.Launch;
 import net.minecraftforge.event.world.WorldEvent;
 import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
@@ -17,21 +17,9 @@ import java.util.Map;
 @SuppressWarnings("all")
 public class JavaFixes {
 
-    private static final MethodHandle SECURECLASSLOADER$PDCACHE$GETTER;
-    private static final MethodHandle PERMISSION$NAME$SETTER;
-
-    static {
-        MethodHandle secureClassLoader$pdcache$getter = null;
-        MethodHandle permission$name$setter = null;
-        try {
-            secureClassLoader$pdcache$getter = NormalReflector.resolveFieldGetter(SecureClassLoader.class, "pdcache");
-            permission$name$setter = NormalReflector.resolveFieldSetter(Permission.class, "name");
-        } catch (Exception e) {
-            e.printStackTrace();
-        }
-        SECURECLASSLOADER$PDCACHE$GETTER = secureClassLoader$pdcache$getter;
-        PERMISSION$NAME$SETTER = permission$name$setter;
-    }
+    private static final MethodHandle SECURECLASSLOADER$PDCACHE$GETTER = NormalReflector.resolveFieldGetter(SecureClassLoader.class, "pdcache");
+    private static final MethodHandle PERMISSION$NAME$SETTER = SECURECLASSLOADER$PDCACHE$GETTER == null
+            ? null : NormalReflector.resolveFieldSetter(Permission.class, "name");
 
     public static final JavaFixes INSTANCE = new JavaFixes();
 
@@ -39,23 +27,31 @@ public class JavaFixes {
         run();
     }
 
-
     private void run() {
+        if (PERMISSION$NAME$SETTER == null) {
+            return;
+        }
         Stopwatch stopwatch = Stopwatch.createStarted();
         try {
-            NormalStringPool.establishPool(NormalStringPool.FILE_PERMISSIONS_ID, 512);
             Map<CodeSource, ProtectionDomain> pdcache = (Map<CodeSource, ProtectionDomain>) SECURECLASSLOADER$PDCACHE$GETTER.invoke(Launch.classLoader);
+            ObjectOpenHashSet<String> names = null;
             for (ProtectionDomain pd : pdcache.values()) {
                 PermissionCollection pc = pd.getPermissions();
                 if (pc != null) {
                     Enumeration<Permission> perms = pc.elements();
                     while (perms.hasMoreElements()) {
                         Permission perm = perms.nextElement();
-                        PERMISSION$NAME$SETTER.invokeExact(perm, NormalStringPool.canonicalize(perm.getName()));
+                        if (names == null) {
+                            names = new ObjectOpenHashSet<>(pdcache.size());
+                        }
+                        String name = perm.getName();
+                        String canonical = names.addOrGet(name);
+                        if (canonical != name) {
+                            PERMISSION$NAME$SETTER.invokeExact(perm, canonical);
+                        }
                     }
                 }
             }
-            NormalStringPool.purgePool(NormalStringPool.FILE_PERMISSIONS_ID);
         }
         catch (ConcurrentModificationException ignored) { } // Swallow it, we don't care enough about the CME here
         catch (Throwable t) {
