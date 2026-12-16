@@ -88,7 +88,7 @@ public class NormalTransformer implements IClassTransformer {
                 addTransformation("net.minecraft.client.renderer.RenderHelper", this::stripLocalsInEnableStandardItemLighting);
             }
             if (NormalConfig.instance.spriteNameCanonicalization) {
-                addTransformation("net.minecraft.client.renderer.texture.TextureAtlasSprite", this::canonicalizeSpriteNames);
+                addTransformation("net.minecraft.client.renderer.texture.TextureMap", this::reuseSpriteRegistrationKey);
             }
             if (NormalConfig.instance.removeExcessiveGCCalls) {
                 addTransformation("net.minecraft.client.Minecraft", this::removeExcessiveGCCalls);
@@ -764,33 +764,46 @@ public class NormalTransformer implements IClassTransformer {
         return writer.toByteArray();
     }
 
-    private byte[] canonicalizeSpriteNames(byte[] bytes) {
-        ClassReader reader = new ClassReader(bytes);
+    private byte[] reuseSpriteRegistrationKey(byte[] bytes) {
         ClassNode node = new ClassNode();
-        reader.accept(node, 0);
+        new ClassReader(bytes).accept(node, 0);
+        String register = NormalLoadingPlugin.isDeobf ? "registerSprite" : "func_174942_a";
+        String sprite = "Lnet/minecraft/client/renderer/texture/TextureAtlasSprite;";
 
         for (MethodNode method : node.methods) {
-            if (method.name.equals("<init>")) {
-                ListIterator<AbstractInsnNode> iter = method.instructions.iterator();
-                while (iter.hasNext()) {
-                    AbstractInsnNode instruction = iter.next();
-                    if (instruction.getOpcode() == PUTFIELD) {
-                        FieldInsnNode fieldNode = (FieldInsnNode) instruction;
-                        if (fieldNode.desc.equals("Ljava/lang/String")) {
-                            iter.previous();
-                            iter.add(new MethodInsnNode(INVOKESTATIC, "mirror/normalasm/api/NormalStringPool", "canonicalize", "(Ljava/lang/String;)Ljava/lang/String;", false));
-                            // iter.add(new MethodInsnNode(INVOKEVIRTUAL, "java/lang/String", "intern", "()Ljava/lang/String;", false));
-                            iter.next();
-                            break;
-                        }
-                    }
+            if (!method.name.equals(register) || !method.desc.equals("(Lnet/minecraft/util/ResourceLocation;)" + sprite)) continue;
+            MethodInsnNode lookup = null;
+            for (AbstractInsnNode insn = method.instructions.getFirst(); insn != null; insn = insn.getNext()) {
+                if (insn instanceof FrameNode) lookup = null;
+                if (insn.getOpcode() != INVOKEVIRTUAL) continue;
+                MethodInsnNode call = (MethodInsnNode) insn;
+                if (!call.owner.equals("net/minecraft/util/ResourceLocation") || !call.name.equals("toString") || !call.desc.equals("()Ljava/lang/String;")) continue;
+                AbstractInsnNode location = call.getPrevious();
+                if (location.getOpcode() != ALOAD || ((VarInsnNode) location).var != 1) continue;
+                AbstractInsnNode next = call.getNext();
+                if (next.getOpcode() == INVOKEINTERFACE && ((MethodInsnNode) next).owner.equals("java/util/Map") && ((MethodInsnNode) next).name.equals("get")) {
+                    lookup = call;
+                    continue;
                 }
+                if (lookup == null || next.getOpcode() != ALOAD || next.getNext().getOpcode() != INVOKEINTERFACE) continue;
+                MethodInsnNode put = (MethodInsnNode) next.getNext();
+                if (!put.owner.equals("java/util/Map") || !put.name.equals("put")) continue;
+
+                int key = method.maxLocals++;
+                InsnList save = new InsnList();
+                save.add(new InsnNode(DUP));
+                save.add(new VarInsnNode(ASTORE, key));
+                method.instructions.insert(lookup, save);
+                method.instructions.set(location, new VarInsnNode(ALOAD, key));
+                method.instructions.insertBefore(call, new VarInsnNode(ALOAD, ((VarInsnNode) next).var));
+                method.instructions.set(call, new MethodInsnNode(INVOKESTATIC, "mirror/normalasm/core/NormalHooks", "spriteRegistrationKey", "(Ljava/lang/String;" + sprite + ")Ljava/lang/String;", false));
+
+                ClassWriter writer = new ClassWriter(ClassWriter.COMPUTE_MAXS);
+                node.accept(writer);
+                return writer.toByteArray();
             }
         }
-
-        ClassWriter writer = new ClassWriter(0);
-        node.accept(writer);
-        return writer.toByteArray();
+        return bytes;
     }
 
     private byte[] injectBlastingOilEntityItemUpdate(byte[] bytes) {

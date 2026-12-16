@@ -3,6 +3,7 @@ package mirror.normalasm.core;
 import it.unimi.dsi.fastutil.objects.*;
 import mirror.normalasm.api.NormalStringPool;
 import net.minecraft.client.renderer.block.model.BakedQuad;
+import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import net.minecraftforge.fml.common.discovery.ASMDataTable;
 import net.minecraftforge.fml.common.discovery.ModCandidate;
 import mirror.normalasm.bakedquad.BakedQuadFactory;
@@ -79,6 +80,11 @@ public class NormalHooks {
 
     public static String asmData$redirect$CtorStringsToIntern(String string) {
         return string == null ? null : NormalStringPool.canonicalize(string);
+    }
+
+    public static String spriteRegistrationKey(String key, TextureAtlasSprite sprite) {
+        String name = sprite == null ? null : sprite.getIconName();
+        return key.equals(name) ? name : key;
     }
 
     private static final class NbtStrings {
