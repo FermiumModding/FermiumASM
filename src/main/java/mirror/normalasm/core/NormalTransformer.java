@@ -95,6 +95,7 @@ public class NormalTransformer implements IClassTransformer {
             }
             if (NormalConfig.instance.smoothDimensionChange) {
                 addTransformation("net.minecraft.client.network.NetHandlerPlayClient", this::smoothDimensionChange);
+                addTransformation("net.minecraft.client.Minecraft", this::smoothDimensionChange);
             }
             if (NormalConfig.instance.fixMC88176) {
                 addTransformation("net.minecraft.client.renderer.RenderGlobal", this::disappearingEntitiesRenderGlobalFix);
@@ -1043,25 +1044,29 @@ public class NormalTransformer implements IClassTransformer {
         ClassNode node = new ClassNode();
         reader.accept(node, 0);
 
-        String handleJoinGame = !NormalLoadingPlugin.isDeobf ? "func_147282_a" : "handleJoinGame";
-        String handleRespawn = !NormalLoadingPlugin.isDeobf ? "func_147280_a" : "handleRespawn";
+        String handleJoinGame = NormalLoadingPlugin.isDeobf ? "handleJoinGame" : "func_147282_a";
+        String handleRespawn = NormalLoadingPlugin.isDeobf ? "handleRespawn" : "func_147280_a";
+        String display = NormalLoadingPlugin.isDeobf ? "displayGuiScreen" : "func_147108_a";
+        String screen = "Lnet/minecraft/client/gui/GuiScreen;";
+        String hooks = "mirror/normalasm/core/NormalHooks$DimensionChange";
 
         for (MethodNode method : node.methods) {
-            if (method.name.equals(handleJoinGame) || method.name.equals(handleRespawn)) {
-                ListIterator<AbstractInsnNode> iter = method.instructions.iterator();
-                while (iter.hasNext()) {
-                    AbstractInsnNode instruction = iter.next();
-                    if (instruction.getOpcode() == INVOKESPECIAL) {
-                        MethodInsnNode invokeSpecial = (MethodInsnNode) instruction;
-                        if (invokeSpecial.owner.equals("net/minecraft/client/gui/GuiDownloadTerrain")) {
-                            iter.remove(); // INVOKESPECIAL
-                            iter.previous();
-                            iter.remove(); // DUP
-                            iter.previous();
-                            iter.set(new InsnNode(ACONST_NULL)); // replaces NEW
-                        }
-                    }
+            boolean opening = method.name.equals(display) && method.desc.equals("(" + screen + ")V");
+            if (!opening && !method.name.equals(handleJoinGame) && !method.name.equals(handleRespawn)) continue;
+
+            for (AbstractInsnNode insn = method.instructions.getFirst(); insn != null; insn = insn.getNext()) {
+                if (insn.getOpcode() != INVOKEVIRTUAL) continue;
+                MethodInsnNode call = (MethodInsnNode) insn;
+                if (opening) {
+                    if (!call.owner.equals("net/minecraftforge/client/event/GuiOpenEvent") || !call.name.equals("getGui") || !call.desc.equals("()" + screen)) continue;
+                    method.instructions.insert(call, new MethodInsnNode(INVOKESTATIC, hooks, "filter", "(" + screen + ")" + screen, false));
+                } else {
+                    if (!call.owner.equals("net/minecraft/client/Minecraft") || !call.name.equals(display) || !call.desc.equals("(" + screen + ")V")) continue;
+                    AbstractInsnNode previous = call.getPrevious();
+                    if (previous.getOpcode() != INVOKESPECIAL || !((MethodInsnNode) previous).owner.equals("net/minecraft/client/gui/GuiDownloadTerrain")) continue;
+                    method.instructions.set(call, new MethodInsnNode(INVOKESTATIC, hooks, "display", "(Lnet/minecraft/client/Minecraft;" + screen + ")V", false));
                 }
+                break;
             }
         }
 
