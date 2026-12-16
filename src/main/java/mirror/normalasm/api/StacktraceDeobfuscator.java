@@ -2,79 +2,36 @@ package mirror.normalasm.api;
 
 import it.unimi.dsi.fastutil.objects.Object2ObjectOpenHashMap;
 
-import java.io.File;
-import java.io.FileOutputStream;
+import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
-import java.net.HttpURLConnection;
-import java.net.URL;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
 import java.util.*;
-import java.util.zip.ZipEntry;
-import java.util.zip.ZipInputStream;
 
 public final class StacktraceDeobfuscator {
 
     private static Map<String, String> srgMcpMethodMap = null;
 
-    /**
-     * If the file does not exits, downloads latest method mappings and saves them to it.
-     * Initializes a HashMap between obfuscated and deobfuscated names from that file.
-     */
-    public static void init(File mappings) {
+    public static void init() throws IOException {
         if (srgMcpMethodMap != null) {
             return;
         }
-        // Download the file if necessary
-        if (!mappings.exists()) {
-            HttpURLConnection connection = null;
-            try {
-                URL mappingsURL = new URL("https://raw.githubusercontent.com/CleanroomMC/MCPMappingsArchive/master/mcp_stable_nodoc/39-1.12/mcp_stable_nodoc-39-1.12.zip");
-                connection = (HttpURLConnection) mappingsURL.openConnection();
-                connection.setDoInput(true);
-                connection.connect();
-                try (InputStream inputStream = connection.getInputStream()) {
-                    ZipInputStream zipInputStream = new ZipInputStream(inputStream);
-                    ZipEntry entry;
-                    while ((entry = zipInputStream.getNextEntry()) != null) {
-                        if (entry.getName().equals("methods.csv")) {
-                            try (FileOutputStream out = new FileOutputStream(mappings)) {
-                                byte[] buffer = new byte[2048];
-                                int len;
-                                while ((len = zipInputStream.read(buffer)) > 0) {
-                                    out.write(buffer, 0, len);
-                                }
-                            }
-                            break;
-                        }
-                    }
-                    if (entry == null) {
-                        throw new RuntimeException("Downloaded zip did not contain methods.csv");
-                    }
-                }
-            } catch (IOException e) {
-                throw new RuntimeException(e);
-            } finally {
-                if (connection != null) {
-                    connection.disconnect();
-                }
+        InputStream mappings = StacktraceDeobfuscator.class.getResourceAsStream("/normalasm/methods-stable_39.csv");
+        if (mappings == null) {
+            throw new IOException("Missing bundled MCP stable-39 method mappings");
+        }
+        Map<String, String> methods = new Object2ObjectOpenHashMap<>(10000);
+        try (BufferedReader reader = new BufferedReader(new InputStreamReader(mappings, StandardCharsets.UTF_8))) {
+            reader.readLine();
+            String line;
+            while ((line = reader.readLine()) != null) {
+                int first = line.indexOf(',');
+                int second = line.indexOf(',', first + 1);
+                methods.put(line.substring(0, first), line.substring(first + 1, second));
             }
         }
-        // Read the mapping
-        Map<String, String> srgMcpMethodMap = new Object2ObjectOpenHashMap<>();
-        try (Scanner scanner = new Scanner(mappings)) {
-            scanner.nextLine(); // Skip CSV header
-            while (scanner.hasNext()) {
-                String mappingLine = scanner.nextLine();
-                int commaIndex = mappingLine.indexOf(',');
-                String srgName = mappingLine.substring(0, commaIndex);
-                String mcpName = mappingLine.substring(commaIndex + 1, commaIndex + 1 + mappingLine.substring(commaIndex + 1).indexOf(','));
-                srgMcpMethodMap.put(srgName, mcpName);
-            }
-        } catch (IOException e) {
-            throw new RuntimeException(e);
-        }
-        // Set the map only if it's successful, to make sure that it's complete
-        StacktraceDeobfuscator.srgMcpMethodMap = srgMcpMethodMap;
+        srgMcpMethodMap = methods;
     }
 
     public static void deobfuscateThrowable(Throwable t) {
@@ -107,8 +64,8 @@ public final class StacktraceDeobfuscator {
         return mcpName != null ? mcpName : srgName;
     }
 
-    public static void main(String[] args) {
-        init(new File("methods.csv"));
+    public static void main(String[] args) throws IOException {
+        init();
         for (Map.Entry<String, String> entry : srgMcpMethodMap.entrySet()) {
             System.out.println(entry.getKey() + " <=> " + entry.getValue());
         }

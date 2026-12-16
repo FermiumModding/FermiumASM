@@ -1,7 +1,6 @@
 package mirror.normalasm.core;
 
 import fermiumbooter.FermiumRegistryAPI;
-import net.minecraft.launchwrapper.Launch;
 import net.minecraftforge.common.ForgeVersion;
 import net.minecraftforge.fml.common.Loader;
 import net.minecraftforge.fml.relauncher.FMLLaunchHandler;
@@ -53,22 +52,12 @@ public class NormalLoadingPlugin implements IFMLLoadingPlugin {
             UnsafeNormal.removeFMLSecurityManager();
         }
         if (NormalConfig.instance.crashReportImprovements || NormalConfig.instance.rewriteLoggingWithDeobfuscatedNames) {
-            File modDir = new File(Launch.minecraftHome, "config/normalasm");
-            modDir.mkdirs();
-            // Initialize StacktraceDeobfuscator
-            NormalLogger.instance.info("Initializing StacktraceDeobfuscator...");
             try {
-                File mappings = new File(modDir, "methods-stable_39.csv");
-                if (mappings.exists()) {
-                    NormalLogger.instance.info("Found MCP stable-39 method mappings: {}", mappings.getName());
-                } else {
-                    NormalLogger.instance.info("Downloading MCP stable-39 method mappings to: {}", mappings.getName());
-                }
-                StacktraceDeobfuscator.init(mappings);
+                StacktraceDeobfuscator.init();
+                NormalLogger.instance.info("Loaded bundled MCP stable-39 method mappings.");
             } catch (Exception e) {
-                NormalLogger.instance.error("Failed to get MCP stable-39 data!", e);
+                NormalLogger.instance.error("Failed to load bundled MCP stable-39 method mappings.", e);
             }
-            NormalLogger.instance.info("Initialized StacktraceDeobfuscator.");
             if (NormalConfig.instance.rewriteLoggingWithDeobfuscatedNames) {
                 NormalLogger.instance.info("Installing DeobfuscatingRewritePolicy...");
                 DeobfuscatingRewritePolicy.install();
