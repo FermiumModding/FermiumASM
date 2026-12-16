@@ -8,6 +8,7 @@ import net.minecraft.launchwrapper.IClassTransformer;
 import net.minecraft.launchwrapper.Launch;
 import org.apache.commons.lang3.ArrayUtils;
 import org.objectweb.asm.*;
+import org.objectweb.asm.commons.LocalVariablesSorter;
 import org.objectweb.asm.tree.*;
 import mirror.normalasm.NormalReflector;
 import mirror.normalasm.api.NormalStringPool;
@@ -70,9 +71,6 @@ public class NormalTransformer implements IClassTransformer {
                 addTransformation("net.minecraft.client.renderer.block.model.multipart.ConditionPropertyValue", this::canonicalPropertyValueConditions);
                 // addTransformation("net.minecraft.client.renderer.block.model.MultipartBakedModel$Builder", this::cacheMultipartBakedModels); TODO
             }
-            if (NormalConfig.instance.resourceLocationCanonicalization) {
-                addTransformation("net.minecraft.client.renderer.block.model.ModelResourceLocation", this::canonicalizeResourceLocationStrings);
-            }
             if (NormalConfig.instance.stripInstancedRandomFromSoundEventAccessor) {
                 addTransformation("net.minecraft.client.audio.SoundEventAccessor", this::removeInstancedRandom);
             }
@@ -90,13 +88,14 @@ public class NormalTransformer implements IClassTransformer {
                 addTransformation("net.minecraft.client.renderer.RenderHelper", this::stripLocalsInEnableStandardItemLighting);
             }
             if (NormalConfig.instance.spriteNameCanonicalization) {
-                addTransformation("net.minecraft.client.renderer.texture.TextureAtlasSprite", this::canonicalizeSpriteNames);
+                addTransformation("net.minecraft.client.renderer.texture.TextureMap", this::reuseSpriteRegistrationKey);
             }
             if (NormalConfig.instance.removeExcessiveGCCalls) {
                 addTransformation("net.minecraft.client.Minecraft", this::removeExcessiveGCCalls);
             }
             if (NormalConfig.instance.smoothDimensionChange) {
                 addTransformation("net.minecraft.client.network.NetHandlerPlayClient", this::smoothDimensionChange);
+                addTransformation("net.minecraft.client.Minecraft", this::smoothDimensionChange);
             }
             if (NormalConfig.instance.fixMC88176) {
                 addTransformation("net.minecraft.client.renderer.RenderGlobal", this::disappearingEntitiesRenderGlobalFix);
@@ -104,7 +103,7 @@ public class NormalTransformer implements IClassTransformer {
             }
         }
         if (NormalConfig.instance.resourceLocationCanonicalization) {
-            addTransformation("net.minecraft.util.ResourceLocation", this::canonicalizeResourceLocationStrings);
+            addTransformation("net.minecraft.util.ResourceLocation", this::canonicalizeResourceNamespace);
         }
         if (NormalConfig.instance.optimizeRegistries) {
             addTransformation("net.minecraft.util.registry.RegistrySimple", this::removeValuesArrayFromRegistrySimple);
@@ -128,7 +127,7 @@ public class NormalTransformer implements IClassTransformer {
             addTransformation("hellfirepvp.astralsorcery.common.enchantment.amulet.PlayerAmuletHandler", bytes -> stripSubscribeEventAnnotation(bytes, "attachAmuletItemCapability"));
         }
         if (NormalConfig.instance.labelCanonicalization) {
-            addTransformation("mezz.jei.suffixtree.Edge", this::deduplicateEdgeLabels);
+            addTransformation("mezz.jei.suffixtree.GeneralizedSuffixTree", this::deduplicateEdgeLabels);
         }
         if (NormalConfig.instance.bwmBlastingOilOptimization) {
             addTransformation("betterwithmods.event.BlastingOilEvent", bytes -> stripSubscribeEventAnnotation(bytes, "onPlayerTakeDamage", "onHitGround"));
@@ -207,31 +206,41 @@ public class NormalTransformer implements IClassTransformer {
         return writer.toByteArray();
     }
 
-    private byte[] canonicalizeResourceLocationStrings(byte[] bytes) {
-        ClassReader reader = new ClassReader(bytes);
+    private byte[] canonicalizeResourceNamespace(byte[] bytes) {
         ClassNode node = new ClassNode();
-        reader.accept(node, 0);
+        new ClassReader(bytes).accept(node, 0);
+        String namespace = NormalLoadingPlugin.isDeobf ? "namespace" : "field_110626_a";
 
         for (MethodNode method : node.methods) {
-            if (method.name.equals("<init>") && method.desc.equals("(I[Ljava/lang/String;)V")) {
-                ListIterator<AbstractInsnNode> iter = method.instructions.iterator();
-                while (iter.hasNext()) {
-                    AbstractInsnNode instruction = iter.next();
-                    if (instruction instanceof MethodInsnNode && instruction.getOpcode() == INVOKEVIRTUAL && ((MethodInsnNode) instruction).name.equals("toLowerCase")) {
-                        NormalLogger.instance.info("Injecting calls in {}{} to canonicalize strings", node.name, method.name);
-                        iter.previous();
-                        iter.previous(); // Move to GETSTATIC
-                        iter.remove(); // Remove GETSTATIC
-                        iter.next(); // Replace INVOKEVIRTUAL with INVOKESTATIC
-                        iter.set(new MethodInsnNode(INVOKESTATIC, "mirror/normalasm/api/NormalStringPool", "lowerCaseAndCanonicalize", "(Ljava/lang/String;)Ljava/lang/String;", false));
-                    }
+            if (!method.name.equals("<init>") || !method.desc.equals("(I[Ljava/lang/String;)V")) {
+                continue;
+            }
+            for (AbstractInsnNode insn = method.instructions.getFirst(); insn != null; insn = insn.getNext()) {
+                if (insn.getOpcode() != PUTFIELD || !namespace.equals(((FieldInsnNode) insn).name)) {
+                    continue;
                 }
+                AbstractInsnNode call = insn.getPrevious();
+                while (call.getOpcode() < 0) {
+                    call = call.getPrevious();
+                }
+                if (call.getOpcode() != INVOKEVIRTUAL || call.getPrevious().getOpcode() != GETSTATIC) {
+                    return bytes;
+                }
+                MethodInsnNode lower = (MethodInsnNode) call;
+                FieldInsnNode locale = (FieldInsnNode) call.getPrevious();
+                if (!lower.owner.equals("java/lang/String") || !lower.name.equals("toLowerCase")
+                        || !lower.desc.equals("(Ljava/util/Locale;)Ljava/lang/String;")
+                        || !locale.owner.equals("java/util/Locale") || !locale.name.equals("ROOT")) {
+                    return bytes;
+                }
+                method.instructions.remove(locale);
+                method.instructions.set(call, new MethodInsnNode(INVOKESTATIC, "mirror/normalasm/api/NormalStringPool", "lowerCaseAndCanonicalize", "(Ljava/lang/String;)Ljava/lang/String;", false));
+                ClassWriter writer = new ClassWriter(0);
+                node.accept(writer);
+                return writer.toByteArray();
             }
         }
-
-        ClassWriter writer = new ClassWriter(ClassWriter.COMPUTE_FRAMES);
-        node.accept(writer);
-        return writer.toByteArray();
+        return bytes;
     }
 
     private byte[] canonicalBoolConditions(byte[] bytes) {
@@ -478,27 +487,65 @@ public class NormalTransformer implements IClassTransformer {
         if ((!optimizeMap || mapThreshold == 0) && !canonicalizeString) {
             return bytes;
         }
-        ClassReader reader = new ClassReader(bytes);
         ClassNode node = new ClassNode();
-        reader.accept(node, 0);
+        new ClassReader(bytes).accept(node, 0);
+        String copyName = NormalLoadingPlugin.isDeobf ? "copy" : "func_74737_b";
+        String tagMap = NormalLoadingPlugin.isDeobf ? "tagMap" : "field_74784_a";
+        MethodNode constructor = null;
+        MethodNode copy = null;
+        boolean sizeCopies = optimizeMap && mapThreshold > 0;
         for (MethodNode method : node.methods) {
             if (method.name.equals("<init>")) {
-                ListIterator<AbstractInsnNode> iter = method.instructions.iterator();
-                while (iter.hasNext()) {
-                    AbstractInsnNode instruction = iter.next();
-                    if (instruction.getOpcode() == INVOKESTATIC) {
-                        iter.set(new TypeInsnNode(NEW, "mirror/normalasm/api/datastructures/NormalTagMap"));
-                        iter.add(new InsnNode(DUP));
-                        iter.add(new MethodInsnNode(INVOKESPECIAL, "mirror/normalasm/api/datastructures/NormalTagMap", "<init>", "()V", false));
-                        break;
-                    }
-                }
-                break;
+                if (method.desc.equals("()V")) constructor = method;
+                if (method.desc.equals("(I)V")) sizeCopies = false;
+            } else if (method.name.equals(copyName) && method.desc.equals("()L" + node.name + ";")) {
+                copy = method;
             }
         }
-        ClassWriter writer = new ClassWriter(ClassWriter.COMPUTE_FRAMES);
-        node.accept(writer);
-        return writer.toByteArray();
+        if (constructor == null) return bytes;
+
+        String map = "mirror/normalasm/api/datastructures/NormalTagMap";
+        for (AbstractInsnNode insn = constructor.instructions.getFirst(); insn != null; insn = insn.getNext()) {
+            if (insn.getOpcode() != INVOKESTATIC) continue;
+            MethodInsnNode factory = (MethodInsnNode) insn;
+            if (!factory.owner.equals("com/google/common/collect/Maps") || !factory.name.equals("newHashMap") || !factory.desc.equals("()Ljava/util/HashMap;")) continue;
+            if (factory.getNext().getOpcode() != PUTFIELD) continue;
+            FieldInsnNode field = (FieldInsnNode) factory.getNext();
+            if (!field.owner.equals(node.name) || !field.name.equals(tagMap) || !field.desc.equals("Ljava/util/Map;")) continue;
+
+            constructor.instructions.insertBefore(factory, new TypeInsnNode(NEW, map));
+            constructor.instructions.insertBefore(factory, new InsnNode(DUP));
+            MethodInsnNode init = new MethodInsnNode(INVOKESPECIAL, map, "<init>", "()V", false);
+            constructor.instructions.set(factory, init);
+            if (sizeCopies && copy != null && constructor.maxLocals == 1) {
+                sizeCompoundCopies(node, constructor, init, field, copy);
+            }
+            ClassWriter writer = new ClassWriter(ClassWriter.COMPUTE_MAXS);
+            node.accept(writer);
+            return writer.toByteArray();
+        }
+        return bytes;
+    }
+
+    private void sizeCompoundCopies(ClassNode node, MethodNode constructor, MethodInsnNode init, FieldInsnNode field, MethodNode copy) {
+        for (AbstractInsnNode insn = copy.instructions.getFirst(); insn != null; insn = insn.getNext()) {
+            if (insn.getOpcode() != INVOKESPECIAL) continue;
+            MethodInsnNode call = (MethodInsnNode) insn;
+            if (!call.owner.equals(node.name) || !call.name.equals("<init>") || !call.desc.equals("()V")) continue;
+
+            MethodNode sized = new MethodNode(ACC_PRIVATE | ACC_SYNTHETIC, "<init>", "(I)V", null, null);
+            constructor.accept(sized);
+            MethodInsnNode sizedInit = (MethodInsnNode) sized.instructions.get(constructor.instructions.indexOf(init));
+            sized.instructions.insertBefore(sizedInit, new VarInsnNode(ILOAD, 1));
+            sizedInit.desc = "(I)V";
+            node.methods.add(sized);
+
+            copy.instructions.insertBefore(call, new VarInsnNode(ALOAD, 0));
+            copy.instructions.insertBefore(call, new FieldInsnNode(GETFIELD, field.owner, field.name, field.desc));
+            copy.instructions.insertBefore(call, new MethodInsnNode(INVOKEINTERFACE, "java/util/Map", "size", "()I", true));
+            call.desc = "(I)V";
+            return;
+        }
     }
 
     private byte[] fixEnumFacingValuesClone(byte[] bytes, String methodMatch) {
@@ -687,28 +734,46 @@ public class NormalTransformer implements IClassTransformer {
     }
 
     private byte[] deduplicateEdgeLabels(byte[] bytes) {
-        ClassReader reader = new ClassReader(bytes);
         ClassNode node = new ClassNode();
-        reader.accept(node, 0);
+        new ClassReader(bytes).accept(node, ClassReader.EXPAND_FRAMES);
+        String edge = "mezz/jei/suffixtree/Edge";
+        Type set = Type.getType(ObjectOpenHashSet.class);
 
-        for (MethodNode method : node.methods) {
-            if (method.name.equals("<init>") || method.name.equals("setLabel")) {
-                ListIterator<AbstractInsnNode> iter = method.instructions.iterator();
-                while (iter.hasNext()) {
-                    AbstractInsnNode instruction = iter.next();
-                    if (instruction.getOpcode() == PUTFIELD && ((FieldInsnNode) instruction).name.equals("label")) {
-                        iter.previous();
-                        iter.add(new MethodInsnNode(INVOKESTATIC, "mirror/normalasm/api/NormalStringPool", "canonicalize", "(Ljava/lang/String;)Ljava/lang/String;", false));
-                        // iter.add(new MethodInsnNode(INVOKEVIRTUAL, "java/lang/String", "intern", "()Ljava/lang/String;", false));
-                        iter.next();
-                    }
-                }
+        for (ListIterator<MethodNode> methods = node.methods.listIterator(); methods.hasNext();) {
+            MethodNode original = methods.next();
+            if (!original.name.equals("trimToSize") || !original.desc.equals("()V")) continue;
+            MethodNode method = new MethodNode(original.access, original.name, original.desc, original.signature, original.exceptions.toArray(new String[0]));
+            LocalVariablesSorter locals = new LocalVariablesSorter(original.access, original.desc, method);
+            int labels = locals.newLocal(set);
+            original.accept(locals);
+            for (AbstractInsnNode insn = method.instructions.getFirst(); insn != null; insn = insn.getNext()) {
+                if (insn.getOpcode() != INVOKEVIRTUAL) continue;
+                MethodInsnNode call = (MethodInsnNode) insn;
+                if (!call.owner.equals(edge) || !call.name.equals("getDest") || !call.desc.equals("()Lmezz/jei/suffixtree/Node;")) continue;
+
+                InsnList init = new InsnList();
+                init.add(new MethodInsnNode(INVOKESTATIC, "mirror/normalasm/core/NormalHooks", "createHashSet", "()" + set.getDescriptor(), false));
+                init.add(new VarInsnNode(ASTORE, labels));
+                method.instructions.insert(init);
+
+                InsnList share = new InsnList();
+                share.add(new InsnNode(DUP));
+                share.add(new InsnNode(DUP));
+                share.add(new MethodInsnNode(INVOKEVIRTUAL, edge, "getLabel", "()Ljava/lang/String;", false));
+                share.add(new VarInsnNode(ALOAD, labels));
+                share.add(new InsnNode(SWAP));
+                share.add(new MethodInsnNode(INVOKEVIRTUAL, set.getInternalName(), "addOrGet", "(Ljava/lang/Object;)Ljava/lang/Object;", false));
+                share.add(new TypeInsnNode(CHECKCAST, "java/lang/String"));
+                share.add(new MethodInsnNode(INVOKEVIRTUAL, edge, "setLabel", "(Ljava/lang/String;)V", false));
+                method.instructions.insertBefore(call, share);
+                methods.set(method);
+
+                ClassWriter writer = new ClassWriter(ClassWriter.COMPUTE_MAXS);
+                node.accept(writer);
+                return writer.toByteArray();
             }
         }
-
-        ClassWriter writer = new ClassWriter(0);
-        node.accept(writer);
-        return writer.toByteArray();
+        return bytes;
     }
 
     private byte[] deduplicateASMDataStrings(byte[] bytes) {
@@ -738,33 +803,46 @@ public class NormalTransformer implements IClassTransformer {
         return writer.toByteArray();
     }
 
-    private byte[] canonicalizeSpriteNames(byte[] bytes) {
-        ClassReader reader = new ClassReader(bytes);
+    private byte[] reuseSpriteRegistrationKey(byte[] bytes) {
         ClassNode node = new ClassNode();
-        reader.accept(node, 0);
+        new ClassReader(bytes).accept(node, 0);
+        String register = NormalLoadingPlugin.isDeobf ? "registerSprite" : "func_174942_a";
+        String sprite = "Lnet/minecraft/client/renderer/texture/TextureAtlasSprite;";
 
         for (MethodNode method : node.methods) {
-            if (method.name.equals("<init>")) {
-                ListIterator<AbstractInsnNode> iter = method.instructions.iterator();
-                while (iter.hasNext()) {
-                    AbstractInsnNode instruction = iter.next();
-                    if (instruction.getOpcode() == PUTFIELD) {
-                        FieldInsnNode fieldNode = (FieldInsnNode) instruction;
-                        if (fieldNode.desc.equals("Ljava/lang/String")) {
-                            iter.previous();
-                            iter.add(new MethodInsnNode(INVOKESTATIC, "mirror/normalasm/api/NormalStringPool", "canonicalize", "(Ljava/lang/String;)Ljava/lang/String;", false));
-                            // iter.add(new MethodInsnNode(INVOKEVIRTUAL, "java/lang/String", "intern", "()Ljava/lang/String;", false));
-                            iter.next();
-                            break;
-                        }
-                    }
+            if (!method.name.equals(register) || !method.desc.equals("(Lnet/minecraft/util/ResourceLocation;)" + sprite)) continue;
+            MethodInsnNode lookup = null;
+            for (AbstractInsnNode insn = method.instructions.getFirst(); insn != null; insn = insn.getNext()) {
+                if (insn instanceof FrameNode) lookup = null;
+                if (insn.getOpcode() != INVOKEVIRTUAL) continue;
+                MethodInsnNode call = (MethodInsnNode) insn;
+                if (!call.owner.equals("net/minecraft/util/ResourceLocation") || !call.name.equals("toString") || !call.desc.equals("()Ljava/lang/String;")) continue;
+                AbstractInsnNode location = call.getPrevious();
+                if (location.getOpcode() != ALOAD || ((VarInsnNode) location).var != 1) continue;
+                AbstractInsnNode next = call.getNext();
+                if (next.getOpcode() == INVOKEINTERFACE && ((MethodInsnNode) next).owner.equals("java/util/Map") && ((MethodInsnNode) next).name.equals("get")) {
+                    lookup = call;
+                    continue;
                 }
+                if (lookup == null || next.getOpcode() != ALOAD || next.getNext().getOpcode() != INVOKEINTERFACE) continue;
+                MethodInsnNode put = (MethodInsnNode) next.getNext();
+                if (!put.owner.equals("java/util/Map") || !put.name.equals("put")) continue;
+
+                int key = method.maxLocals++;
+                InsnList save = new InsnList();
+                save.add(new InsnNode(DUP));
+                save.add(new VarInsnNode(ASTORE, key));
+                method.instructions.insert(lookup, save);
+                method.instructions.set(location, new VarInsnNode(ALOAD, key));
+                method.instructions.insertBefore(call, new VarInsnNode(ALOAD, ((VarInsnNode) next).var));
+                method.instructions.set(call, new MethodInsnNode(INVOKESTATIC, "mirror/normalasm/core/NormalHooks", "spriteRegistrationKey", "(Ljava/lang/String;" + sprite + ")Ljava/lang/String;", false));
+
+                ClassWriter writer = new ClassWriter(ClassWriter.COMPUTE_MAXS);
+                node.accept(writer);
+                return writer.toByteArray();
             }
         }
-
-        ClassWriter writer = new ClassWriter(0);
-        node.accept(writer);
-        return writer.toByteArray();
+        return bytes;
     }
 
     private byte[] injectBlastingOilEntityItemUpdate(byte[] bytes) {
@@ -1004,25 +1082,29 @@ public class NormalTransformer implements IClassTransformer {
         ClassNode node = new ClassNode();
         reader.accept(node, 0);
 
-        String handleJoinGame = !NormalLoadingPlugin.isDeobf ? "func_147282_a" : "handleJoinGame";
-        String handleRespawn = !NormalLoadingPlugin.isDeobf ? "func_147280_a" : "handleRespawn";
+        String handleJoinGame = NormalLoadingPlugin.isDeobf ? "handleJoinGame" : "func_147282_a";
+        String handleRespawn = NormalLoadingPlugin.isDeobf ? "handleRespawn" : "func_147280_a";
+        String display = NormalLoadingPlugin.isDeobf ? "displayGuiScreen" : "func_147108_a";
+        String screen = "Lnet/minecraft/client/gui/GuiScreen;";
+        String hooks = "mirror/normalasm/core/NormalHooks$DimensionChange";
 
         for (MethodNode method : node.methods) {
-            if (method.name.equals(handleJoinGame) || method.name.equals(handleRespawn)) {
-                ListIterator<AbstractInsnNode> iter = method.instructions.iterator();
-                while (iter.hasNext()) {
-                    AbstractInsnNode instruction = iter.next();
-                    if (instruction.getOpcode() == INVOKESPECIAL) {
-                        MethodInsnNode invokeSpecial = (MethodInsnNode) instruction;
-                        if (invokeSpecial.owner.equals("net/minecraft/client/gui/GuiDownloadTerrain")) {
-                            iter.remove(); // INVOKESPECIAL
-                            iter.previous();
-                            iter.remove(); // DUP
-                            iter.previous();
-                            iter.set(new InsnNode(ACONST_NULL)); // replaces NEW
-                        }
-                    }
+            boolean opening = method.name.equals(display) && method.desc.equals("(" + screen + ")V");
+            if (!opening && !method.name.equals(handleJoinGame) && !method.name.equals(handleRespawn)) continue;
+
+            for (AbstractInsnNode insn = method.instructions.getFirst(); insn != null; insn = insn.getNext()) {
+                if (insn.getOpcode() != INVOKEVIRTUAL) continue;
+                MethodInsnNode call = (MethodInsnNode) insn;
+                if (opening) {
+                    if (!call.owner.equals("net/minecraftforge/client/event/GuiOpenEvent") || !call.name.equals("getGui") || !call.desc.equals("()" + screen)) continue;
+                    method.instructions.insert(call, new MethodInsnNode(INVOKESTATIC, hooks, "filter", "(" + screen + ")" + screen, false));
+                } else {
+                    if (!call.owner.equals("net/minecraft/client/Minecraft") || !call.name.equals(display) || !call.desc.equals("(" + screen + ")V")) continue;
+                    AbstractInsnNode previous = call.getPrevious();
+                    if (previous.getOpcode() != INVOKESPECIAL || !((MethodInsnNode) previous).owner.equals("net/minecraft/client/gui/GuiDownloadTerrain")) continue;
+                    method.instructions.set(call, new MethodInsnNode(INVOKESTATIC, hooks, "display", "(Lnet/minecraft/client/Minecraft;" + screen + ")V", false));
                 }
+                break;
             }
         }
 

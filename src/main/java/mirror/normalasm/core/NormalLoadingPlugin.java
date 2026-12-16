@@ -1,7 +1,6 @@
 package mirror.normalasm.core;
 
 import fermiumbooter.FermiumRegistryAPI;
-import net.minecraft.launchwrapper.Launch;
 import net.minecraftforge.common.ForgeVersion;
 import net.minecraftforge.fml.common.Loader;
 import net.minecraftforge.fml.relauncher.FMLLaunchHandler;
@@ -49,26 +48,18 @@ public class NormalLoadingPlugin implements IFMLLoadingPlugin {
                 NormalLogger.instance.warn("Unable to replace CA Certs.", e);
             }
         }
-        if (NormalConfig.instance.removeForgeSecurityManager) {
+        if (NormalConfig.instance.removeForgeSecurityManager
+                && (SystemUtils.IS_JAVA_1_8 || Integer.parseInt(SystemUtils.JAVA_SPECIFICATION_VERSION) < 24)
+                && System.getSecurityManager() != null) {
             UnsafeNormal.removeFMLSecurityManager();
         }
         if (NormalConfig.instance.crashReportImprovements || NormalConfig.instance.rewriteLoggingWithDeobfuscatedNames) {
-            File modDir = new File(Launch.minecraftHome, "config/normalasm");
-            modDir.mkdirs();
-            // Initialize StacktraceDeobfuscator
-            NormalLogger.instance.info("Initializing StacktraceDeobfuscator...");
             try {
-                File mappings = new File(modDir, "methods-stable_39.csv");
-                if (mappings.exists()) {
-                    NormalLogger.instance.info("Found MCP stable-39 method mappings: {}", mappings.getName());
-                } else {
-                    NormalLogger.instance.info("Downloading MCP stable-39 method mappings to: {}", mappings.getName());
-                }
-                StacktraceDeobfuscator.init(mappings);
+                StacktraceDeobfuscator.init();
+                NormalLogger.instance.info("Loaded bundled MCP stable-39 method mappings.");
             } catch (Exception e) {
-                NormalLogger.instance.error("Failed to get MCP stable-39 data!", e);
+                NormalLogger.instance.error("Failed to load bundled MCP stable-39 method mappings.", e);
             }
-            NormalLogger.instance.info("Initialized StacktraceDeobfuscator.");
             if (NormalConfig.instance.rewriteLoggingWithDeobfuscatedNames) {
                 NormalLogger.instance.info("Installing DeobfuscatingRewritePolicy...");
                 DeobfuscatingRewritePolicy.install();
@@ -240,6 +231,7 @@ public class NormalLoadingPlugin implements IFMLLoadingPlugin {
             "mixins.searchtree_mod.json",
             "mixins.modfixes_astralsorcery.json",
             "mixins.capability_astralsorcery.json",
+            "mixins.capability_aoa3.json",
             "mixins.modfixes_b3m.json",
             "mixins.modfixes_railcraft.json",
             "mixins.modfixes_disable_broken_particles.json",
@@ -265,6 +257,8 @@ public class NormalLoadingPlugin implements IFMLLoadingPlugin {
                 return NormalConfig.instance.optimizeAmuletRelatedFunctions && Loader.isModLoaded("astralsorcery");
             case "mixins.capability_astralsorcery.json":
                 return NormalConfig.instance.fixAmuletHolderCapability && Loader.isModLoaded("astralsorcery");
+            case "mixins.capability_aoa3.json":
+                return NormalConfig.instance.delayItemStackCapabilityInit && Loader.isModLoaded("aoa3");
             case "mixins.modfixes_b3m.json":
                 return NormalConfig.instance.resourceLocationCanonicalization && Loader.isModLoaded("B3M"); // Stupid
             case "mixins.modfixes_railcraft.json":

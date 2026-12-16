@@ -93,17 +93,17 @@ public abstract class BufferBuilderMixin implements IBufferPrimerConfigurator {
     @Override
     public void hookTexture(float fu, float fv) {
         if (primer != null && drawMode == GL11.GL_QUADS && IAnimatedSpritePrimer.PRIMED.get()) {
-            if (++vertexCountOfQuad == 4) {
-                vertexCountOfQuad = 0;
-                primer.addAnimatedSprite(minUOfQuad, minVOfQuad);
-                minUOfQuad = Float.MAX_VALUE;
-                minVOfQuad = Float.MAX_VALUE;
-            }
             if (minUOfQuad > fu) {
                 minUOfQuad = fu;
             }
             if (minVOfQuad > fv) {
                 minVOfQuad = fv;
+            }
+            if (++vertexCountOfQuad == 4) {
+                vertexCountOfQuad = 0;
+                primer.addAnimatedSprite(minUOfQuad, minVOfQuad);
+                minUOfQuad = Float.POSITIVE_INFINITY;
+                minVOfQuad = Float.POSITIVE_INFINITY;
             }
         }
     }

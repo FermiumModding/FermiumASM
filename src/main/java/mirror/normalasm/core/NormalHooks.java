@@ -2,7 +2,10 @@ package mirror.normalasm.core;
 
 import it.unimi.dsi.fastutil.objects.*;
 import mirror.normalasm.api.NormalStringPool;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.GuiScreen;
 import net.minecraft.client.renderer.block.model.BakedQuad;
+import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import net.minecraftforge.fml.common.discovery.ASMDataTable;
 import net.minecraftforge.fml.common.discovery.ModCandidate;
 import mirror.normalasm.bakedquad.BakedQuadFactory;
@@ -81,7 +84,34 @@ public class NormalHooks {
         return string == null ? null : NormalStringPool.canonicalize(string);
     }
 
+    public static String spriteRegistrationKey(String key, TextureAtlasSprite sprite) {
+        String name = sprite == null ? null : sprite.getIconName();
+        return key.equals(name) ? name : key;
+    }
+
+    public static final class DimensionChange {
+        private static GuiScreen terrain;
+
+        public static void display(Minecraft client, GuiScreen screen) {
+            GuiScreen previous = terrain;
+            terrain = screen;
+            try {
+                client.displayGuiScreen(screen);
+            } finally {
+                terrain = previous;
+            }
+        }
+
+        public static GuiScreen filter(GuiScreen screen) {
+            return screen == terrain ? null : screen;
+        }
+    }
+
+    private static final class NbtStrings {
+        static final NormalStringPool.WeakPool VALUES = new NormalStringPool.WeakPool(1024);
+    }
+
     public static String nbtTagString$override$ctor(String data) {
-        return NormalStringPool.canonicalize(data);
+        return NbtStrings.VALUES.internWithDuplicateCache(data);
     }
 }
