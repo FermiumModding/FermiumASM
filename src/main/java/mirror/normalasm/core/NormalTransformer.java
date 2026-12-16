@@ -487,27 +487,65 @@ public class NormalTransformer implements IClassTransformer {
         if ((!optimizeMap || mapThreshold == 0) && !canonicalizeString) {
             return bytes;
         }
-        ClassReader reader = new ClassReader(bytes);
         ClassNode node = new ClassNode();
-        reader.accept(node, 0);
+        new ClassReader(bytes).accept(node, 0);
+        String copyName = NormalLoadingPlugin.isDeobf ? "copy" : "func_74737_b";
+        String tagMap = NormalLoadingPlugin.isDeobf ? "tagMap" : "field_74784_a";
+        MethodNode constructor = null;
+        MethodNode copy = null;
+        boolean sizeCopies = optimizeMap && mapThreshold > 0;
         for (MethodNode method : node.methods) {
             if (method.name.equals("<init>")) {
-                ListIterator<AbstractInsnNode> iter = method.instructions.iterator();
-                while (iter.hasNext()) {
-                    AbstractInsnNode instruction = iter.next();
-                    if (instruction.getOpcode() == INVOKESTATIC) {
-                        iter.set(new TypeInsnNode(NEW, "mirror/normalasm/api/datastructures/NormalTagMap"));
-                        iter.add(new InsnNode(DUP));
-                        iter.add(new MethodInsnNode(INVOKESPECIAL, "mirror/normalasm/api/datastructures/NormalTagMap", "<init>", "()V", false));
-                        break;
-                    }
-                }
-                break;
+                if (method.desc.equals("()V")) constructor = method;
+                if (method.desc.equals("(I)V")) sizeCopies = false;
+            } else if (method.name.equals(copyName) && method.desc.equals("()L" + node.name + ";")) {
+                copy = method;
             }
         }
-        ClassWriter writer = new ClassWriter(ClassWriter.COMPUTE_FRAMES);
-        node.accept(writer);
-        return writer.toByteArray();
+        if (constructor == null) return bytes;
+
+        String map = "mirror/normalasm/api/datastructures/NormalTagMap";
+        for (AbstractInsnNode insn = constructor.instructions.getFirst(); insn != null; insn = insn.getNext()) {
+            if (insn.getOpcode() != INVOKESTATIC) continue;
+            MethodInsnNode factory = (MethodInsnNode) insn;
+            if (!factory.owner.equals("com/google/common/collect/Maps") || !factory.name.equals("newHashMap") || !factory.desc.equals("()Ljava/util/HashMap;")) continue;
+            if (factory.getNext().getOpcode() != PUTFIELD) continue;
+            FieldInsnNode field = (FieldInsnNode) factory.getNext();
+            if (!field.owner.equals(node.name) || !field.name.equals(tagMap) || !field.desc.equals("Ljava/util/Map;")) continue;
+
+            constructor.instructions.insertBefore(factory, new TypeInsnNode(NEW, map));
+            constructor.instructions.insertBefore(factory, new InsnNode(DUP));
+            MethodInsnNode init = new MethodInsnNode(INVOKESPECIAL, map, "<init>", "()V", false);
+            constructor.instructions.set(factory, init);
+            if (sizeCopies && copy != null && constructor.maxLocals == 1) {
+                sizeCompoundCopies(node, constructor, init, field, copy);
+            }
+            ClassWriter writer = new ClassWriter(ClassWriter.COMPUTE_MAXS);
+            node.accept(writer);
+            return writer.toByteArray();
+        }
+        return bytes;
+    }
+
+    private void sizeCompoundCopies(ClassNode node, MethodNode constructor, MethodInsnNode init, FieldInsnNode field, MethodNode copy) {
+        for (AbstractInsnNode insn = copy.instructions.getFirst(); insn != null; insn = insn.getNext()) {
+            if (insn.getOpcode() != INVOKESPECIAL) continue;
+            MethodInsnNode call = (MethodInsnNode) insn;
+            if (!call.owner.equals(node.name) || !call.name.equals("<init>") || !call.desc.equals("()V")) continue;
+
+            MethodNode sized = new MethodNode(ACC_PRIVATE | ACC_SYNTHETIC, "<init>", "(I)V", null, null);
+            constructor.accept(sized);
+            MethodInsnNode sizedInit = (MethodInsnNode) sized.instructions.get(constructor.instructions.indexOf(init));
+            sized.instructions.insertBefore(sizedInit, new VarInsnNode(ILOAD, 1));
+            sizedInit.desc = "(I)V";
+            node.methods.add(sized);
+
+            copy.instructions.insertBefore(call, new VarInsnNode(ALOAD, 0));
+            copy.instructions.insertBefore(call, new FieldInsnNode(GETFIELD, field.owner, field.name, field.desc));
+            copy.instructions.insertBefore(call, new MethodInsnNode(INVOKEINTERFACE, "java/util/Map", "size", "()I", true));
+            call.desc = "(I)V";
+            return;
+        }
     }
 
     private byte[] fixEnumFacingValuesClone(byte[] bytes, String methodMatch) {

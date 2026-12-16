@@ -16,7 +16,7 @@ import java.util.Set;
 public class NormalTagMap<K, V> implements Map<K, V> {
 
     private static final class TagStrings {
-        static final NormalStringPool.WeakPool STRINGS = new NormalStringPool.WeakPool(1024);
+        static final NormalStringPool.WeakPool STRINGS = new NormalStringPool.WeakPool(4096);
     }
 
     private Map<K, V> map;
@@ -24,13 +24,29 @@ public class NormalTagMap<K, V> implements Map<K, V> {
     private final boolean canonicalizeString;
 
     public NormalTagMap() {
-        this(NormalConfig.instance.optimizeNBTTagCompoundMapThreshold, NormalConfig.instance.nbtBackingMapStringCanonicalization, NormalConfig.instance.optimizeNBTTagCompoundBackingMap);
+        this(0);
+    }
+
+    public NormalTagMap(int expectedSize) {
+        this(NormalConfig.instance.optimizeNBTTagCompoundMapThreshold, NormalConfig.instance.nbtBackingMapStringCanonicalization, NormalConfig.instance.optimizeNBTTagCompoundBackingMap, expectedSize);
     }
 
     public NormalTagMap(int threshold, boolean canonicalizeString, boolean optimizeMap) {
+        this(threshold, canonicalizeString, optimizeMap, 0);
+    }
+
+    private NormalTagMap(int threshold, boolean canonicalizeString, boolean optimizeMap, int expectedSize) {
         this.threshold = optimizeMap ? threshold : -1;
         this.canonicalizeString = canonicalizeString;
-        this.map = optimizeMap ? new Object2ObjectArrayMap<>() : new Object2ObjectOpenHashMap<>();
+        if (!optimizeMap) {
+            this.map = new Object2ObjectOpenHashMap<>();
+        } else if (expectedSize == 0) {
+            this.map = new Object2ObjectArrayMap<>();
+        } else if (threshold >= 0 && expectedSize > threshold) {
+            this.map = new Object2ObjectOpenHashMap<>(threshold + 1);
+        } else {
+            this.map = new Object2ObjectArrayMap<>(expectedSize);
+        }
     }
 
     @Override
