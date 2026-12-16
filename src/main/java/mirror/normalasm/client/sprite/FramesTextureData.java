@@ -20,6 +20,7 @@ import mirror.normalasm.NormalReflector;
 import mirror.normalasm.common.internal.mixins.TextureMapAccessor;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.util.*;
 import java.util.stream.Collectors;
 
@@ -28,6 +29,7 @@ public class FramesTextureData extends ArrayList<int[][]> {
     private static final Class<?> FOAMFIX_SPRITE = NormalReflector.getNullableClass("pl.asie.foamfix.client.FastTextureAtlasSprite");
     private static final int INACTIVITY_THRESHOLD = 20;
     private static final int LOADING = -1;
+    private static final Object MIPMAP_LOCK = new Object();
 
     private static volatile boolean canReload = true;
 
@@ -115,7 +117,7 @@ public class FramesTextureData extends ArrayList<int[][]> {
     public int[][] get(int index) {
         synchronized (this) {
             if (canReload && this.ticksInactive != LOADING && super.isEmpty()) {
-                load();
+                load(true);
             }
             markActive();
             return super.get(index);
@@ -126,7 +128,7 @@ public class FramesTextureData extends ArrayList<int[][]> {
     public int size() {
         synchronized (this) {
             if (canReload && this.ticksInactive != LOADING && super.isEmpty()) {
-                load();
+                load(false);
             }
             markActive();
             return super.size();
@@ -135,13 +137,7 @@ public class FramesTextureData extends ArrayList<int[][]> {
 
     @Override
     public boolean isEmpty() {
-        synchronized (this) {
-            if (canReload && this.ticksInactive != LOADING && super.isEmpty()) {
-                load();
-            }
-            markActive();
-            return super.isEmpty();
-        }
+        return size() == 0;
     }
 
     @Override
@@ -152,7 +148,7 @@ public class FramesTextureData extends ArrayList<int[][]> {
         }
     }
 
-    private void load() {
+    private void load(boolean required) {
         this.ticksInactive = LOADING;
         try {
             ResourceLocation location = getLocation();
@@ -165,13 +161,24 @@ public class FramesTextureData extends ArrayList<int[][]> {
                 try (IResource resource = resourceManager.getResource(location)) {
                     sprite.loadSpriteFrames(resource, mipLevels + 1);
                 } catch (IOException e) {
-                    e.printStackTrace();
+                    super.clear();
+                    String message = "Failed to reload sprite " + sprite.getIconName() + " from " + location;
+                    if (required) {
+                        throw new UncheckedIOException(message, e);
+                    }
+                    NormalLogger.instance.warn(message, e);
+                    return;
                 }
                 /* generate mipmaps, as loadSpriteFrames doesn't actually fill them in */
-                for (int i = 0; i < this.size(); i++) {
-                    int[][] aint = this.get(i);
-                    if (aint != null) {
-                        this.set(i, TextureUtil.generateMipmapData(mipLevels, sprite.getIconWidth(), aint));
+                if (mipLevels > 0) {
+                    int width = sprite.getIconWidth();
+                    synchronized (MIPMAP_LOCK) {
+                        for (int i = 0; i < super.size(); i++) {
+                            int[][] frame = super.get(i);
+                            if (frame != null) {
+                                super.set(i, TextureUtil.generateMipmapData(mipLevels, width, frame));
+                            }
+                        }
                     }
                 }
             }
