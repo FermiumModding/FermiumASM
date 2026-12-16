@@ -73,12 +73,8 @@ public class FramesTextureData extends ArrayList<int[][]> {
             synchronized (tickingSpritesSet) {
                 toTick = new ArrayList<>(tickingSpritesSet);
             }
-            for(FramesTextureData data : toTick) {
-                if(data.tick()) {
-                    synchronized (tickingSpritesSet) {
-                        tickingSpritesSet.remove(data);
-                    }
-                }
+            for (FramesTextureData data : toTick) {
+                data.tick();
             }
         }
     }
@@ -98,6 +94,9 @@ public class FramesTextureData extends ArrayList<int[][]> {
             this.ticksInactive++;
             if (this.ticksInactive == INACTIVITY_THRESHOLD) {
                 this.clear();
+                synchronized (tickingSpritesSet) {
+                    tickingSpritesSet.remove(this);
+                }
                 return true;
             }
             return false;
