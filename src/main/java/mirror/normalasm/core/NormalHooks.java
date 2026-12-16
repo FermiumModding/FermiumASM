@@ -81,7 +81,11 @@ public class NormalHooks {
         return string == null ? null : NormalStringPool.canonicalize(string);
     }
 
+    private static final class NbtStrings {
+        static final NormalStringPool.WeakPool VALUES = new NormalStringPool.WeakPool(1024);
+    }
+
     public static String nbtTagString$override$ctor(String data) {
-        return NormalStringPool.canonicalize(data);
+        return NbtStrings.VALUES.internWithDuplicateCache(data);
     }
 }

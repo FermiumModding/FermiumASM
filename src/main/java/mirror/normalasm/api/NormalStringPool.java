@@ -1,5 +1,8 @@
 package mirror.normalasm.api;
 
+import com.google.common.collect.Interner;
+import com.google.common.collect.Interners;
+import it.unimi.dsi.fastutil.HashCommon;
 import it.unimi.dsi.fastutil.ints.Int2ObjectArrayMap;
 import it.unimi.dsi.fastutil.ints.Int2ObjectMap;
 import it.unimi.dsi.fastutil.objects.ObjectOpenHashSet;
@@ -9,8 +12,10 @@ import net.minecraftforge.client.event.RenderGameOverlayEvent;
 import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
 import mirror.normalasm.NormalLogger;
 
+import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.Locale;
+import java.util.concurrent.atomic.AtomicReferenceArray;
 
 public class NormalStringPool {
 
@@ -60,16 +65,51 @@ public class NormalStringPool {
         return POOLS.defaultReturnValue().addOrGet(string);
     }
 
-    @SuppressWarnings("unused")
-    public static String lowerCaseAndCanonicalize(String string) {
-        synchronized (POOLS) {
-            return POOLS.defaultReturnValue().addOrGet(string.toLowerCase(Locale.ROOT));
+    public static final class WeakPool {
+        private final Interner<String> strings = Interners.newWeakInterner();
+        private final AtomicReferenceArray<WeakReference<String>> cache;
+
+        public WeakPool(int cacheSize) {
+            cache = new AtomicReferenceArray<>(HashCommon.nextPowerOfTwo(cacheSize));
         }
+
+        public String intern(String value) {
+            return intern(value, false, false);
+        }
+
+        public String internWithDuplicateCache(String value) {
+            return intern(value, false, true);
+        }
+
+        private String intern(String value, boolean lowerCase, boolean cacheOnlyDuplicates) {
+            int hash = value.hashCode();
+            int index = (hash ^ (hash >>> 16)) & (cache.length() - 1);
+            WeakReference<String> ref = cache.get(index);
+            String cached = ref == null ? null : ref.get();
+            if (value.equals(cached)) {
+                return cached;
+            }
+
+            String normalized = lowerCase ? value.toLowerCase(Locale.ROOT) : value;
+            String canonical = strings.intern(normalized);
+            if (cached == null && normalized == value && (!cacheOnlyDuplicates || canonical != value)) {
+                cache.lazySet(index, new WeakReference<>(canonical));
+            }
+            return canonical;
+        }
+    }
+
+    private static final class ResourceStrings {
+        static final WeakPool NAMESPACES = new WeakPool(8192);
+    }
+
+    public static String lowerCaseAndCanonicalize(String string) {
+        return ResourceStrings.NAMESPACES.intern(string, true, true);
     }
 
     @SuppressWarnings("unused")
     public static String unsafe$LowerCaseAndCanonicalize(String string) {
-        return POOLS.defaultReturnValue().addOrGet(string.toLowerCase(Locale.ROOT));
+        return lowerCaseAndCanonicalize(string);
     }
 
     public static String canonicalize(String string, int poolId, boolean checkMainPool) {

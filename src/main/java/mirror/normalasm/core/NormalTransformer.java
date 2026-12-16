@@ -70,9 +70,6 @@ public class NormalTransformer implements IClassTransformer {
                 addTransformation("net.minecraft.client.renderer.block.model.multipart.ConditionPropertyValue", this::canonicalPropertyValueConditions);
                 // addTransformation("net.minecraft.client.renderer.block.model.MultipartBakedModel$Builder", this::cacheMultipartBakedModels); TODO
             }
-            if (NormalConfig.instance.resourceLocationCanonicalization) {
-                addTransformation("net.minecraft.client.renderer.block.model.ModelResourceLocation", this::canonicalizeResourceLocationStrings);
-            }
             if (NormalConfig.instance.stripInstancedRandomFromSoundEventAccessor) {
                 addTransformation("net.minecraft.client.audio.SoundEventAccessor", this::removeInstancedRandom);
             }
@@ -104,7 +101,7 @@ public class NormalTransformer implements IClassTransformer {
             }
         }
         if (NormalConfig.instance.resourceLocationCanonicalization) {
-            addTransformation("net.minecraft.util.ResourceLocation", this::canonicalizeResourceLocationStrings);
+            addTransformation("net.minecraft.util.ResourceLocation", this::canonicalizeResourceNamespace);
         }
         if (NormalConfig.instance.optimizeRegistries) {
             addTransformation("net.minecraft.util.registry.RegistrySimple", this::removeValuesArrayFromRegistrySimple);
@@ -207,31 +204,41 @@ public class NormalTransformer implements IClassTransformer {
         return writer.toByteArray();
     }
 
-    private byte[] canonicalizeResourceLocationStrings(byte[] bytes) {
-        ClassReader reader = new ClassReader(bytes);
+    private byte[] canonicalizeResourceNamespace(byte[] bytes) {
         ClassNode node = new ClassNode();
-        reader.accept(node, 0);
+        new ClassReader(bytes).accept(node, 0);
+        String namespace = NormalLoadingPlugin.isDeobf ? "namespace" : "field_110626_a";
 
         for (MethodNode method : node.methods) {
-            if (method.name.equals("<init>") && method.desc.equals("(I[Ljava/lang/String;)V")) {
-                ListIterator<AbstractInsnNode> iter = method.instructions.iterator();
-                while (iter.hasNext()) {
-                    AbstractInsnNode instruction = iter.next();
-                    if (instruction instanceof MethodInsnNode && instruction.getOpcode() == INVOKEVIRTUAL && ((MethodInsnNode) instruction).name.equals("toLowerCase")) {
-                        NormalLogger.instance.info("Injecting calls in {}{} to canonicalize strings", node.name, method.name);
-                        iter.previous();
-                        iter.previous(); // Move to GETSTATIC
-                        iter.remove(); // Remove GETSTATIC
-                        iter.next(); // Replace INVOKEVIRTUAL with INVOKESTATIC
-                        iter.set(new MethodInsnNode(INVOKESTATIC, "mirror/normalasm/api/NormalStringPool", "lowerCaseAndCanonicalize", "(Ljava/lang/String;)Ljava/lang/String;", false));
-                    }
+            if (!method.name.equals("<init>") || !method.desc.equals("(I[Ljava/lang/String;)V")) {
+                continue;
+            }
+            for (AbstractInsnNode insn = method.instructions.getFirst(); insn != null; insn = insn.getNext()) {
+                if (insn.getOpcode() != PUTFIELD || !namespace.equals(((FieldInsnNode) insn).name)) {
+                    continue;
                 }
+                AbstractInsnNode call = insn.getPrevious();
+                while (call.getOpcode() < 0) {
+                    call = call.getPrevious();
+                }
+                if (call.getOpcode() != INVOKEVIRTUAL || call.getPrevious().getOpcode() != GETSTATIC) {
+                    return bytes;
+                }
+                MethodInsnNode lower = (MethodInsnNode) call;
+                FieldInsnNode locale = (FieldInsnNode) call.getPrevious();
+                if (!lower.owner.equals("java/lang/String") || !lower.name.equals("toLowerCase")
+                        || !lower.desc.equals("(Ljava/util/Locale;)Ljava/lang/String;")
+                        || !locale.owner.equals("java/util/Locale") || !locale.name.equals("ROOT")) {
+                    return bytes;
+                }
+                method.instructions.remove(locale);
+                method.instructions.set(call, new MethodInsnNode(INVOKESTATIC, "mirror/normalasm/api/NormalStringPool", "lowerCaseAndCanonicalize", "(Ljava/lang/String;)Ljava/lang/String;", false));
+                ClassWriter writer = new ClassWriter(0);
+                node.accept(writer);
+                return writer.toByteArray();
             }
         }
-
-        ClassWriter writer = new ClassWriter(ClassWriter.COMPUTE_FRAMES);
-        node.accept(writer);
-        return writer.toByteArray();
+        return bytes;
     }
 
     private byte[] canonicalBoolConditions(byte[] bytes) {
