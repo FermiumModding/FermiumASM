@@ -15,13 +15,18 @@ import java.io.IOException;
 import java.lang.reflect.Method;
 import java.net.URISyntaxException;
 import java.net.URL;
+import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
+import java.nio.file.NoSuchFileException;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.*;
 
 // TODO: grab packages from ASMDataTable?
 public class ModIdentifier {
 
     public static Set<ModContainer> identifyFromStacktrace(Throwable e) {
-        Map<File, Set<ModContainer>> modMap = makeModMap();
+        Map<Path, Set<ModContainer>> modMap = makeModMap();
         HashSet<String> classes = new LinkedHashSet<>();
         while (e != null) {
             for (StackTraceElement element : e.getStackTrace()) {
@@ -31,10 +36,7 @@ public class ModIdentifier {
         }
         Set<ModContainer> mods = new LinkedHashSet<>();
         for (String className : classes) {
-            Set<ModContainer> classMods = identifyFromClass(className, modMap);
-            if (classMods != null) {
-                mods.addAll(classMods);
-            }
+            mods.addAll(identifyFromClass(className, modMap));
         }
         return mods;
     }
@@ -43,40 +45,62 @@ public class ModIdentifier {
         return identifyFromClass(className, makeModMap());
     }
 
-    private static Set<ModContainer> identifyFromClass(String className, Map<File, Set<ModContainer>> modMap) {
+    private static Set<ModContainer> identifyFromClass(String className, Map<Path, Set<ModContainer>> modMap) {
         // Skip identification for Mixin, one's mod copy of the library is shared with all other mods
         if (className.startsWith("org.spongepowered.asm.mixin.") || className.startsWith("sun.") || className.startsWith("java.")) {
             return Collections.emptySet();
         }
-        // Get the URL of the class
-        final String untrasformedName = untransformName(Launch.classLoader, className);
-        URL url = Launch.classLoader.getResource(untrasformedName.replace('.', '/') + ".class");
-        NormalLogger.instance.debug(className + " = " + untrasformedName + " = " + url);
-        if (url == null) {
-            NormalLogger.instance.warn("Failed to identify " + className + " (untransformed name: " + untrasformedName + ")");
-            return Collections.emptySet();
-        }
-        // Get the mod containing that class
+        String untransformedName = untransformName(Launch.classLoader, className);
         try {
-            if (url.getProtocol().equals("jar")) {
-                url = new URL(url.getFile().substring(0, url.getFile().indexOf('!')));
+            URL url = Launch.classLoader.getResource(untransformedName.replace('.', '/') + ".class");
+            NormalLogger.instance.debug("{} = {} = {}", className, untransformedName, url);
+            if (url == null) {
+                NormalLogger.instance.warn("Failed to identify {} (untransformed name: {})", className, untransformedName);
+                return Collections.emptySet();
             }
-            return modMap.get(new File(url.toURI()).getCanonicalFile());
-        } catch (URISyntaxException | IOException e) {
-            throw new RuntimeException(e);
+            if ("jar".equals(url.getProtocol())) {
+                String path = url.getPath();
+                int separator = path.lastIndexOf("!/");
+                if (separator < 0) {
+                    return Collections.emptySet();
+                }
+                url = new URL(path.substring(0, separator));
+            }
+            if (!"file".equals(url.getProtocol())) {
+                return Collections.emptySet();
+            }
+            Path source = sourcePath(Paths.get(url.toURI()));
+            return modMap.getOrDefault(source, Collections.emptySet());
+        } catch (URISyntaxException | IOException | IllegalArgumentException | SecurityException e) {
+            NormalLogger.instance.debug("Could not resolve the source of {}", className, e);
+            return Collections.emptySet();
         }
     }
 
-    private static Map<File, Set<ModContainer>> makeModMap() {
-        Map<File, Set<ModContainer>> modMap = new Object2ObjectOpenHashMap<>();
+    private static Path sourcePath(Path path) throws IOException {
+        try {
+            return path.toRealPath();
+        } catch (NoSuchFileException e) {
+            if (Files.isSymbolicLink(path)) {
+                throw e;
+            }
+            return path.toFile().getCanonicalFile().toPath();
+        }
+    }
+
+    private static Map<Path, Set<ModContainer>> makeModMap() {
+        Map<Path, Set<ModContainer>> modMap = new Object2ObjectOpenHashMap<>();
         for (ModContainer mod : Loader.instance().getModList()) {
             if (mod instanceof MinecraftDummyContainer || mod instanceof FMLContainer) {
                 continue;
             }
             try {
-                modMap.computeIfAbsent(mod.getSource().getCanonicalFile(), k -> new ObjectArraySet<>()).add(mod);
-            } catch (IOException e) {
-                throw new RuntimeException(e);
+                File source = mod.getSource();
+                if (source != null) {
+                    modMap.computeIfAbsent(sourcePath(source.toPath()), k -> new ObjectArraySet<>()).add(mod);
+                }
+            } catch (IOException | InvalidPathException | SecurityException e) {
+                NormalLogger.instance.debug("Could not resolve mod source", e);
             }
         }
         return modMap;
